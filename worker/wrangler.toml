@@ -1,0 +1,29 @@
+# Committed so the "Deploy to Cloudflare" button can provision resources.
+# No account_id / database_id — Cloudflare fills those in for the deploying user.
+# INGEST_TOKEN is a secret you set after deploy (see README).
+name = "argus"
+main = "src/index.ts"
+compatibility_date = "2024-12-01"
+
+[assets]
+directory = "../web/dist"
+
+[build]
+command = "cd ../web && npm install && npm run build"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "claude-telemetry"
+migrations_dir = "migrations"
+
+[[durable_objects.bindings]]
+name = "LIVE_HUB"
+class_name = "LiveHub"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["LiveHub"]
+
+# Optional: restrict Usage/Analytics to specific accounts.
+# [vars]
+# HELD_ACCOUNTS = "acct-a,acct-b"

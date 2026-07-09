@@ -6,6 +6,12 @@ Fleet-wide cost and quota monitoring for Claude Code / Codex sessions. MQTT
 telemetry in, a live React dashboard out — running entirely on Cloudflare's free
 tier (Workers + D1 + a Durable Object).
 
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/nat-build-with-oracle/argus)
+
+One click provisions the Worker + D1 (schema applied from `worker/migrations`).
+After it deploys, set the ingest secret and point Telegraf at it — see
+[Quick start](#quick-start-one-click).
+
 ## What it does
 
 - **Ingests** MQTT telemetry (`claude/#` + `codex/#`) via Telegraf → `POST /api/ingest`
@@ -31,12 +37,35 @@ the single fan-out point. See `worker/src/index.ts` (`LiveHub`).
 
 ## Quick start (one-click)
 
-Prereqs: [Bun](https://bun.sh), a Cloudflare account, `wrangler login`.
+**Path A — Deploy button.** Click the button above → Cloudflare forks the repo,
+creates the D1 database, applies the schema, and deploys. Then set the ingest
+secret:
+
+```bash
+wrangler secret put INGEST_TOKEN   # any long random string; Telegraf sends it as Bearer
+```
+
+**Path B — scripted.** Prereqs: [Bun](https://bun.sh), a Cloudflare account, `wrangler login`.
 
 ```bash
 cp .env.example .env          # fill in CF_ACCOUNT_ID, MQTT_*, INGEST_TOKEN …
 bun run setup                 # creates D1, applies schema, sets secret, builds + deploys
 ```
+
+### Setup prompt for AI agents
+
+<details><summary>Copy this to Claude Code / Cursor to set it up for you</summary>
+
+> Deploy this repo (Argus) to my Cloudflare account. It's a Hono Worker in
+> `worker/` serving a Vite React app in `web/`, backed by D1 and a `LiveHub`
+> Durable Object. Steps: `wrangler login`; create the D1 `claude-telemetry` and
+> put its id in `worker/wrangler.toml`; apply `worker/migrations/0001_init.sql`;
+> `wrangler secret put INGEST_TOKEN` (a random string); build `web/` then
+> `wrangler deploy` from `worker/`. Then give me a `claude-telemetry.conf` from
+> `claude-telemetry.conf.example` with my broker/topics filled in, and the
+> `INGEST_URL` pointing at the deployed Worker.
+
+</details>
 
 Then point Telegraf at your Worker:
 
