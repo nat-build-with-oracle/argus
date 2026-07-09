@@ -1,0 +1,148 @@
+# Telegraf: Claude Code session telemetry → daily CSV + raw JSONL
+# Subscribe to MQTT claude/# topics, parse with Starlark, write daily files.
+# Usage: telegraf --config scripts/telegraf/claude-telemetry.conf
+
+[agent]
+  interval = "10s"
+  flush_interval = "10s"
+  omit_hostname = true
+
+# ─── Input: MQTT subscriber (raw string) ──────────────────────────────
+[[inputs.mqtt_consumer]]
+  servers = ["${MQTT_BROKER}"]
+  topics = ["claude/#", "codex/#"]
+  username = "${MQTT_USERNAME}"
+  password = "${MQTT_PASSWORD}"
+  qos = 0
+  persistent_session = false
+  data_format = "value"
+  data_type = "string"
+  [inputs.mqtt_consumer.tagpass]
+
+# ─── Processor: Starlark (parse JSON → fields + tags) ─────────────────
+[[processors.starlark]]
+  source = '''
+load("json.star", "json")
+
+def apply(metric):
+    raw = metric.fields.get("value", "")
+    if not raw or raw[0] != "{":
+        return None
+
+    d = json.decode(raw)
+    if not d:
+        return None
+
+    # New metric with parsed fields
+    m = Metric("claude_session")
+
+    # Tags (dimensions)
+    m.tags["oracle"]     = d.get("oracle", "unknown")
+    m.tags["machine"]    = d.get("machine", "unknown")
+    m.tags["branch"]     = d.get("branch", "")
+    model = d.get("model", {})
+    m.tags["model"]      = model.get("id", "") if type(model) == "dict" else ""
+    repo = d.get("workspace", {}).get("repo", {})
+    m.tags["repo_owner"] = repo.get("owner", "") if type(repo) == "dict" else ""
+    m.tags["repo_name"]  = repo.get("name", "") if type(repo) == "dict" else ""
+
+    # Fields — cost
+    cost = d.get("cost", {})
+    if type(cost) == "dict":
+        m.fields["cost_usd"]       = float(cost.get("total_cost_usd", 0))
+        m.fields["duration_ms"]    = int(cost.get("total_duration_ms", 0))
+        m.fields["api_duration_ms"] = int(cost.get("total_api_duration_ms", 0))
+        m.fields["lines_added"]    = int(cost.get("total_lines_added", 0))
+        m.fields["lines_removed"]  = int(cost.get("total_lines_removed", 0))
+
+    # Fields — context window
+    ctx = d.get("context_window", {})
+    if type(ctx) == "dict":
+        m.fields["context_used_pct"]      = int(ctx.get("used_percentage", 0) or 0)
+        m.fields["context_remaining_pct"] = int(ctx.get("remaining_percentage", 0) or 0)
+        m.fields["context_window_size"]   = int(ctx.get("context_window_size", 0) or 0)
+
+    # Fields — rate limits
+    rl = d.get("rate_limits", {})
+    if type(rl) == "dict":
+        fh = rl.get("five_hour", {})
+        sd = rl.get("seven_day", {})
+        m.fields["rate_5h_pct"] = int(fh.get("used_percentage", 0)) if type(fh) == "dict" else 0
+        m.fields["rate_7d_pct"] = int(sd.get("used_percentage", 0)) if type(sd) == "dict" else 0
+
+    # Fields — strings
+    m.fields["session_id"]   = d.get("session_id", "")
+    m.fields["session_name"] = d.get("session_name", "")
+    m.fields["effort"]       = d.get("effort", {}).get("level", "") if type(d.get("effort", {})) == "dict" else ""
+    m.fields["version"]      = d.get("version", "")
+    m.fields["federation"]   = d.get("federation", "")
+    m.fields["short_dir"]    = d.get("short_dir", "")
+    m.fields["account"]      = d.get("account", "")
+    rl_7d = d.get("rate_limits", {}).get("seven_day", {})
+    m.fields["rate_7d_resets_at"] = int(rl_7d.get("resets_at", 0)) if type(rl_7d) == "dict" else 0
+    rl_5h = d.get("rate_limits", {}).get("five_hour", {})
+    m.fields["rate_5h_resets_at"] = int(rl_5h.get("resets_at", 0)) if type(rl_5h) == "dict" else 0
+
+    # Fields — booleans as int (CSV friendly)
+    m.fields["branch_dirty"] = 1 if d.get("branch_dirty", False) else 0
+    m.fields["fast_mode"]    = 1 if d.get("fast_mode", False) else 0
+    m.fields["over_200k"]    = 1 if d.get("exceeds_200k_tokens", False) else 0
+
+    # Fields — timestamps
+    m.fields["published_at"] = int(d.get("published_at", 0))
+
+    # Keep raw JSON as a field too
+    m.fields["raw"] = raw
+
+    m.time = metric.time
+    return m
+'''
+
+# ─── Output: Daily CSV (parsed fields, no raw) ────────────────────────
+[[outputs.file]]
+  files = ["${HOME}/.oracle/claude-telemetry/parsed.csv"]
+  rotation_interval = "24h"
+  rotation_max_archives = 90
+  data_format = "csv"
+  csv_header = true
+  csv_separator = ","
+  # Exclude raw JSON from CSV (too wide)
+  fieldexclude = ["raw"]
+
+# ─── Output: Daily raw JSONL (full payload) ────────────────────────────
+[[outputs.file]]
+  files = ["${HOME}/.oracle/claude-telemetry/raw.jsonl"]
+  rotation_interval = "24h"
+  rotation_max_archives = 90
+  data_format = "json"
+  # Only keep the raw field for this output
+  fieldinclude = ["raw"]
+
+# ─── Output: SQLite (primary store) ───────────────────────────────────
+# Table auto-created as "claude_session" (from measurement name).
+# Tags + fields become columns. Auto-adds new columns on schema changes.
+[[outputs.sql]]
+  driver = "sqlite"
+  data_source_name = "${HOME}/.oracle/claude-telemetry/claude-telemetry.db"
+  timestamp_column = "timestamp"
+  table_update_template = "ALTER TABLE {TABLE} ADD COLUMN {COLUMN}"
+  init_sql = "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;"
+  # Exclude raw JSON from SQLite (use raw.jsonl for full payload)
+  fieldexclude = ["raw"]
+
+# ─── Output: CF Worker D1 (remote store) ──────────────────────────────
+[[outputs.http]]
+  url = "${INGEST_URL}"
+  method = "POST"
+  timeout = "30s"
+  data_format = "json"
+  content_encoding = "identity"
+  fieldexclude = ["raw"]
+  # Small batches with rate limiting — retained MQTT flood on connect
+  metric_batch_size = 5
+  metric_buffer_limit = 1000
+  flush_interval = "30s"
+  idle_conn_timeout = "30s"
+  [outputs.http.headers]
+    Content-Type = "application/json"
+    Authorization = "Bearer ${INGEST_TOKEN}"

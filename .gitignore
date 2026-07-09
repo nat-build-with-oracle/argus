@@ -1,0 +1,8 @@
+node_modules
+web/dist
+worker/.wrangler
+.env
+*.db
+*.db-wal
+*.db-shm
+bun.lock

@@ -1,0 +1,57 @@
+@import "tailwindcss";
+
+@theme {
+  --font-mono: "SF Mono", "JetBrains Mono", "Fira Code", ui-monospace, monospace;
+}
+
+@theme {
+  --color-surface: #0d1117;
+  --color-card: #161b22;
+  --color-border: #30363d;
+  --color-dim: #8b949e;
+  --color-accent: #58a6ff;
+  --color-ok: #3fb950;
+  --color-warn: #d29922;
+  --color-danger: #f85149;
+  --color-purple: #bc8cff;
+  --color-cyan: #39d2c0;
+}
+
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: #30363d; border-radius: 4px; }
+::-webkit-scrollbar-thumb:hover { background: #484f58; }
+html { scrollbar-color: #30363d transparent; }
+
+/* ── Super Saiyan power-up: usage bar change FX ─────────────────────────── */
+/* gold aura pulse when a value INCREASES (charging toward cap) */
+@keyframes ss-aura-up {
+  0%   { box-shadow: 0 0 0 0 rgba(255,214,10,0); }
+  18%  { box-shadow: 0 0 16px 3px rgba(255,214,10,.9), 0 0 30px 10px rgba(255,150,0,.55); }
+  100% { box-shadow: 0 0 0 0 rgba(255,214,10,0); }
+}
+/* cyan aura when a value DECREASES (reset / cooling down) */
+@keyframes ss-aura-down {
+  0%   { box-shadow: 0 0 0 0 rgba(57,210,192,0); }
+  18%  { box-shadow: 0 0 13px 2px rgba(57,210,192,.85), 0 0 24px 7px rgba(57,210,192,.45); }
+  100% { box-shadow: 0 0 0 0 rgba(57,210,192,0); }
+}
+@keyframes ss-shine  { 0% { transform: translateX(-140%) skewX(-12deg); } 100% { transform: translateX(420%) skewX(-12deg); } }
+@keyframes ss-pop    { 0%,100% { transform: scaleY(1); } 35% { transform: scaleY(1.9); } }
+@keyframes ss-spark  { 0%,100% { opacity:.25; transform: scale(.7); } 50% { opacity:1; transform: scale(1.5); } }
+/* rise, then HOLD visible for the flash window, fade only at the very end */
+@keyframes ss-risehold {
+  0%   { opacity:0; transform: translateY(6px) scale(.8); }
+  7%   { opacity:1; transform: translateY(-3px) scale(1.35); }
+  15%  { transform: translateY(0) scale(1); }
+  86%  { opacity:1; transform: translateY(0) scale(1); }
+  100% { opacity:0; transform: translateY(-5px) scale(1); }
+}
+
+/* Aura/shine/spark now LOOP for the whole ~5s flash window so it's easy to catch. */
+.ss-aura-up   { animation: ss-aura-up   1.5s ease-in-out infinite; }
+.ss-aura-down { animation: ss-aura-down 1.5s ease-in-out infinite; }
+.ss-pop       { animation: ss-pop       1.6s cubic-bezier(.22,1.2,.36,1); } /* one-shot entrance */
+.ss-shine-el  { animation: ss-shine     1.6s ease-out infinite; }
+.ss-spark-el  { animation: ss-spark     1.2s ease-in-out infinite; }
+.ss-risehold  { animation: ss-risehold  5s   ease-out forwards; }
