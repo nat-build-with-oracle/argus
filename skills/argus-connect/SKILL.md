@@ -53,7 +53,7 @@ Claude Code gives a statusline, adds the machine and project name, and POSTs it 
 ## 4. Keep the user's current statusline
 
 ```bash
-jq '.statusLine // "none"' ~/.claude/settings.json
+[ -f ~/.claude/settings.json ] && jq '.statusLine // "none"' ~/.claude/settings.json || echo '"none" (no settings.json yet)'
 ```
 
 - Prints `"none"` or the file does not exist: nothing to keep.

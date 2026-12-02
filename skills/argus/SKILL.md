@@ -63,9 +63,17 @@ ASK: "Will other machines send to this Argus, or only this one?"
 | others, on a tailnet / VPN | `ARGUS_BIND=<this machine's VPN address>`, or use section D (HTTPS sidecar) and keep `127.0.0.1` |
 | others, on a trusted LAN | `ARGUS_BIND=0.0.0.0` |
 
-Also set `MACHINE=<short hostname>` and `TZ=<the user's zone, e.g. Asia/Bangkok>`
-(days are cut in this zone). If port 8787 is taken (`lsof -nP -iTCP:8787 -sTCP:LISTEN`),
-set `ARGUS_PORT` to a free one.
+Set them with `sed` (one line per value; change only what applies):
+
+```bash
+cd ~/argus
+lsof -nP -iTCP:8787 -sTCP:LISTEN && echo "8787 is taken: pick another port below"
+sed -i.bak "s/^MACHINE=.*/MACHINE=$(hostname -s | tr '[:upper:]' '[:lower:]')/" .env
+sed -i.bak "s#^TZ=.*#TZ=Asia/Bangkok#" .env          # the user's zone: days are cut in it
+sed -i.bak "s/^ARGUS_PORT=.*/ARGUS_PORT=8787/" .env   # a free port
+sed -i.bak "s/^ARGUS_BIND=.*/ARGUS_BIND=127.0.0.1/" .env
+rm -f .env.bak && grep -E '^(MACHINE|TZ|ARGUS_PORT|ARGUS_BIND)=' .env
+```
 
 ### A4. Start and check
 
@@ -94,13 +102,21 @@ the admin key; every other machine gets its own key.
 
 ### B1. Get a key for this machine
 
-On the Argus host:
+On the Argus host. For the host itself, create the key straight into the config so
+it is never printed:
 
 ```bash
-cd ~/argus && contrib/argus-key.sh new <machine-name>
+cd ~/argus
+mkdir -p ~/.config/argus
+K=$(contrib/argus-key.sh new "$(hostname -s)" --key-only)
+. ./.env
+printf 'ARGUS_URL=http://%s:%s\nINGEST_TOKEN=%s\n' "$ARGUS_BIND" "$ARGUS_PORT" "$K" > ~/.config/argus/argus.env
+chmod 600 ~/.config/argus/argus.env && unset K
 ```
 
-It prints the key once (it starts with `ak_`). Argus stores only its SHA-256, so a
+Then skip the `printf` in B3 (the config is already written). For another machine,
+`contrib/argus-key.sh new <machine-name>` prints the key once (it starts with `ak_`):
+hand it to that machine only. Argus stores only its SHA-256, so a
 lost key cannot be shown again: make a new one and revoke the old
 (`contrib/argus-key.sh list`, `contrib/argus-key.sh revoke <id>`). The Setup tab
 does the same with buttons.
@@ -119,8 +135,10 @@ command -v jq curl
 
 ```bash
 mkdir -p ~/.config/argus
+# skip the next two lines if B1 already wrote argus.env on this machine
 printf 'ARGUS_URL=%s\nINGEST_TOKEN=%s\n' "$ARGUS_URL" '<machine key>' > ~/.config/argus/argus.env
 chmod 600 ~/.config/argus/argus.env
+mkdir -p ~/.claude
 curl -fsSL "$ARGUS_URL/contrib/statusline-publish.sh" -o ~/.claude/statusline-publish.sh
 chmod +x ~/.claude/statusline-publish.sh && bash -n ~/.claude/statusline-publish.sh
 ```
@@ -128,7 +146,7 @@ chmod +x ~/.claude/statusline-publish.sh && bash -n ~/.claude/statusline-publish
 Keep the user's current statusline, if there is one:
 
 ```bash
-jq '.statusLine // "none"' ~/.claude/settings.json
+[ -f ~/.claude/settings.json ] && jq '.statusLine // "none"' ~/.claude/settings.json || echo '"none" (no settings.json yet)'
 ```
 
 A command other than `statusline-publish.sh`: append
@@ -284,7 +302,8 @@ Data lives in the `argus-data` volume and survives it. Back up with
 | `TZ` | `UTC` | zone used to cut days |
 | `TS_AUTHKEY` / `TS_HOSTNAME` | empty / `argus` | HTTPS sidecar (`--profile tailscale`) |
 | `DAGU_BIND` / `DAGU_PORT` | `127.0.0.1` / `8080` | scheduler page (`--profile scheduler`) |
-| `CLAUDE_HOME` / `CODEX_DIR` | `~/.claude` / `~/.codex` | log folders the scheduler reads |
+| `CLAUDE_HOME` / `CODEX_DIR` | empty = `~/.claude` / `~/.codex` | log folders the scheduler reads |
+| `MQTT_USER` / `MQTT_PASSWORD` / `MQTT_BIND` / `MQTT_PORT` | `argus` / empty / `0.0.0.0` / `1883` | broker (`--profile mqtt`), unused otherwise |
 | `CODEX_ACCOUNT` | `codex` | account name for Codex |
 | `USAGE_PROBE_ONLY` | unset | `1` = usage windows only from rows a dedicated probe wrote |
 

@@ -3,6 +3,7 @@
 # (it reads the admin INGEST_TOKEN from .env).
 #
 #   contrib/argus-key.sh new <machine-name>   # prints the key ONCE
+#   K=$(contrib/argus-key.sh new <machine-name> --key-only)   # just the key, for a script
 #   contrib/argus-key.sh list
 #   contrib/argus-key.sh revoke <id>
 #
@@ -16,9 +17,10 @@ cd "$(dirname "$0")/.."
 URL="${ARGUS_URL:-http://${ARGUS_BIND:-127.0.0.1}:${ARGUS_PORT:-8787}}"
 auth=(-H "Authorization: Bearer $INGEST_TOKEN")
 case "${1:-}" in
-  new)    [ -n "${2:-}" ] || { echo "usage: $0 new <machine-name>" >&2; exit 2; }
-          curl -fsS -X POST "$URL/api/keys" "${auth[@]}" -H "Content-Type: application/json" \
-            -d "{\"name\":\"$2\"}" | jq -r '"id \(.id)  \(.name)\nkey \(.key)\n(\(.note))"' ;;
+  new)    [ -n "${2:-}" ] || { echo "usage: $0 new <machine-name> [--key-only]" >&2; exit 2; }
+          res=$(curl -fsS -X POST "$URL/api/keys" "${auth[@]}" -H "Content-Type: application/json" -d "{\"name\":\"$2\"}")
+          if [ "${3:-}" = "--key-only" ]; then printf '%s\n' "$res" | jq -r '.key'
+          else printf '%s\n' "$res" | jq -r '"id \(.id)  \(.name)\nkey \(.key)\n(\(.note))"'; fi ;;
   list)   curl -fsS "$URL/api/keys" "${auth[@]}" | jq -r '.[] |
             "\(.id)\t\(.name)\t\(.prefix)…\t" +
             (if .revoked_at then "REVOKED" elif .last_used_at then "last used \((now*1000 - .last_used_at)/60000 | floor)m ago" else "never used" end)' ;;
