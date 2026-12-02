@@ -17,11 +17,20 @@
   --color-cyan: #39d2c0;
 }
 
-::-webkit-scrollbar { width: 8px; height: 8px; }
-::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: #30363d; border-radius: 4px; }
-::-webkit-scrollbar-thumb:hover { background: #484f58; }
-html { scrollbar-color: #30363d transparent; }
+/* dark UI = dark everywhere: OS-drawn parts (scrollbars, checkboxes, selects) too */
+:root { color-scheme: dark; }
+* { scrollbar-width: thin; scrollbar-color: #30363d transparent; }   /* every scroll box, not only the page */
+*::-webkit-scrollbar { width: 10px; height: 10px; }
+*::-webkit-scrollbar-track { background: transparent; }
+*::-webkit-scrollbar-thumb { background: #30363d; border-radius: 8px; border: 2px solid transparent; background-clip: content-box; }
+*::-webkit-scrollbar-thumb:hover { background: #484f58; background-clip: content-box; }
+*::-webkit-scrollbar-corner { background: transparent; }
+
+/* every clickable shows the hand (Tailwind preflight sets button { cursor: default }) */
+button:not(:disabled), a[href], select:not(:disabled), summary, label[for],
+[role="button"], [role="radio"], [role="tab"], [role="switch"], [role="checkbox"],
+input[type="checkbox"]:not(:disabled), input[type="radio"]:not(:disabled), input[type="range"]:not(:disabled) { cursor: pointer; }
+button:disabled, select:disabled, input:disabled { cursor: not-allowed; }
 
 /* ── Super Saiyan power-up: usage bar change FX ─────────────────────────── */
 /* gold aura pulse when a value INCREASES (charging toward cap) */

@@ -50,7 +50,7 @@ export interface AccountVelocity {
   cur_7d: number;
   sustainable_per_day: number; // 14.3
   accelerating: boolean;
-  burns: Record<string, { rate: number; days: number; clipped: boolean } | null>; // keys: 1d,3d,7d
+  burns: Record<string, { rate: number; days: number; clipped: boolean; samples?: number } | null>; // keys: 1d,3d,7d
 }
 
 export interface OracleStats {

@@ -1,0 +1,21 @@
+{
+  "name": "argus-server",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "bun run --watch src/index.ts",
+    "start": "bun run src/index.ts",
+    "db:push": "drizzle-kit push",
+    "db:studio": "drizzle-kit studio"
+  },
+  "dependencies": {
+    "elysia": "^1",
+    "drizzle-orm": "^0.36",
+    "@elysiajs/static": "^1",
+    "@elysiajs/cors": "^1"
+  },
+  "devDependencies": {
+    "drizzle-kit": "^0.28",
+    "@types/bun": "latest"
+  }
+}

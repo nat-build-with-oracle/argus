@@ -1,0 +1,19 @@
+# Tokens per model (Fable, Opus, Sonnet, Codex/GPT) from Claude Code and Codex logs.
+# Incremental: reads only bytes appended since the last run (state in /data).
+description: per-model tokens from ~/.claude/projects + ~/.codex/sessions -> argus /api/model-usage
+schedule: "* * * * *"
+max_active_runs: 1
+hist_retention_days: 1
+# Dagu does not pass the container environment to steps; name what the step needs.
+env:
+  - ARGUS_URL: ${ARGUS_URL}
+  - INGEST_TOKEN: ${INGEST_TOKEN}
+  - MACHINE: ${MACHINE}
+  - TZ: ${TZ}
+  - PROJECTS: ${PROJECTS}
+  - CODEX_SESSIONS: ${CODEX_SESSIONS}
+  - CODEX_ACCOUNT: ${CODEX_ACCOUNT}
+  - STATE: ${STATE}
+steps:
+  - name: publish
+    run: bun /app/scripts/model-usage-publish.ts --once

@@ -1,8 +1,4 @@
-node_modules
-web/dist
-worker/.wrangler
+node_modules/
+web/dist/
 .env
-*.db
-*.db-wal
-*.db-shm
-bun.lock
+*.sqlite*

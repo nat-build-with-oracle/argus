@@ -1,107 +1,301 @@
-# Argus — real-time Claude/Codex telemetry dashboard
+# Argus
 
-> "The hundred-eyed watchman who never sleeps."
+Copy everything in the block below and send it to your AI agent (Claude Code, Codex, any agent with a shell). It installs Argus and connects your machine.
 
-Fleet-wide cost and quota monitoring for Claude Code / Codex sessions. MQTT
-telemetry in, a live React dashboard out — running entirely on Cloudflare's free
-tier (Workers + D1 + a Durable Object).
+`````markdown
+---
+name: argus
+description: Install, run, connect, check and update Argus, a self-hosted dashboard for Claude Code and Codex usage (live sessions, 5-hour and 7-day limits per account with a pace mark, cost per day, tokens per model). Use when the user pastes this skill or says "install argus", "set up a claude usage dashboard", "connect my statusline to argus", "argus key", "push ccusage to argus", "argus status", "update argus".
+---
 
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/nat-build-with-oracle/argus)
+# Argus: install it, connect machines, keep it running
 
-One click provisions the Worker + D1 (schema applied from `worker/migrations`).
-After it deploys, set the ingest secret and point Telegraf at it — see
-[Quick start](#quick-start-one-click).
+You are an AI agent with a shell. Do the work yourself, one step at a time, and
+check each step before the next. Ask the user only where a line says ASK.
 
-## What it does
-
-- **Ingests** MQTT telemetry (`claude/#` + `codex/#`) via Telegraf → `POST /api/ingest`
-- **Stores** it in Cloudflare D1 (SQLite)
-- **Pushes** every row to the browser in real time over a WebSocket (Durable
-  Object fan-out) — no polling lag, no broker credentials in the client
-- **Tracks** cost, context %, and 5h/7d rate-limit windows per account / oracle / model / repo
-
-## Architecture
+Argus is one small container (Bun + SQLite, about 20 MB of RAM). Claude Code sends
+it the JSON it already gives a statusline, on every render. No cloud service, no
+polling, nothing calls the Anthropic or OpenAI APIs.
 
 ```
-statusline / app ──MQTT──▶ broker ──▶ Telegraf ──POST /api/ingest──▶ Worker ──▶ D1
-                                                                        │
-                                                          Durable Object (LiveHub)
-                                                                        │
-                                                              WebSocket /api/ws
-                                                                        ▼
-                                                                    browser (read-only, live)
+ claude sessions ──statusline JSON──► statusline-publish.sh ──POST /api/ingest──► argus
+                                                                                   │
+            agents ──MCP /mcp──► argus_usage, argus_cost, argus_setup …             ▼
+                                                                          browser dashboard
 ```
 
-The browser never talks to the broker and holds no credentials — the Worker is
-the single fan-out point. See `worker/src/index.ts` (`LiveHub`).
+Rules that hold for every step:
 
-## Quick start (one-click)
+- Never print a key or token back to the user, into a log, or into any file other
+  than the one a step names. The one exception: a new machine key is shown once.
+- Never expose the dashboard to the public internet. It has no login and shows
+  usage and cost. Localhost, a VPN/tailnet address, or a reverse proxy with auth.
+- Add optional parts (HTTPS sidecar, scheduler, cron) only when the user asks.
+- Never write inside `~/.claude` except `settings.json` (one key) and
+  `statusline-publish.sh`. Back up `settings.json` first.
 
-**Path A — Deploy button.** Click the button above → Cloudflare forks the repo,
-creates the D1 database, applies the schema, and deploys. Then set the ingest
-secret:
+## A. Install the server
+
+Run this on the machine that will host Argus.
+
+### A1. Prerequisites
 
 ```bash
-wrangler secret put INGEST_TOKEN   # any long random string; Telegraf sends it as Bearer
+docker compose version && git --version && jq --version && curl --version | head -1
 ```
 
-**Path B — scripted.** Prereqs: [Bun](https://bun.sh), a Cloudflare account, `wrangler login`.
+Anything missing: tell the user the install command for their system and stop.
+
+### A2. Get the code and make the secret
 
 ```bash
-cp .env.example .env          # fill in CF_ACCOUNT_ID, MQTT_*, INGEST_TOKEN …
-bun run setup                 # creates D1, applies schema, sets secret, builds + deploys
+git clone https://github.com/nat-build-with-oracle/argus ~/argus && cd ~/argus
+cp .env.example .env
+sed -i.bak "s/^INGEST_TOKEN=$/INGEST_TOKEN=$(openssl rand -hex 24)/" .env && rm .env.bak
+chmod 600 .env
 ```
 
-### Setup prompt for AI agents
+`INGEST_TOKEN` is the admin key. It unlocks the Setup tab and manages machine keys.
+If `~/argus/.env` already exists, keep it: never regenerate a token in place.
 
-<details><summary>Copy this to Claude Code / Cursor to set it up for you</summary>
+### A3. Decide who can reach it (ASK once)
 
-> Deploy this repo (Argus) to my Cloudflare account. It's a Hono Worker in
-> `worker/` serving a Vite React app in `web/`, backed by D1 and a `LiveHub`
-> Durable Object. Steps: `wrangler login`; create the D1 `claude-telemetry` and
-> put its id in `worker/wrangler.toml`; apply `worker/migrations/0001_init.sql`;
-> `wrangler secret put INGEST_TOKEN` (a random string); build `web/` then
-> `wrangler deploy` from `worker/`. Then give me a `claude-telemetry.conf` from
-> `claude-telemetry.conf.example` with my broker/topics filled in, and the
-> `INGEST_URL` pointing at the deployed Worker.
+ASK: "Will other machines send to this Argus, or only this one?"
 
-</details>
+| Answer | Set in `.env` |
+|---|---|
+| only this machine | leave `ARGUS_BIND=127.0.0.1` |
+| others, on a tailnet / VPN | `ARGUS_BIND=<this machine's VPN address>`, or use section D (HTTPS sidecar) and keep `127.0.0.1` |
+| others, on a trusted LAN | `ARGUS_BIND=0.0.0.0` |
 
-Then point Telegraf at your Worker:
+Also set `MACHINE=<short hostname>` and `TZ=<the user's zone, e.g. Asia/Bangkok>`
+(days are cut in this zone). If port 8787 is taken (`lsof -nP -iTCP:8787 -sTCP:LISTEN`),
+set `ARGUS_PORT` to a free one.
+
+### A4. Start and check
 
 ```bash
-cp claude-telemetry.conf.example claude-telemetry.conf   # reads MQTT_* + INGEST_* from env
-telegraf --config claude-telemetry.conf
+docker compose up -d --build
+docker compose ps                      # argus must say "healthy"
+. ./.env
+curl -fsS "http://${ARGUS_BIND}:${ARGUS_PORT}/api/stats" >/dev/null && echo "argus is up"
 ```
 
-Open the `*.workers.dev` URL `bun run setup` prints. Done.
+Not healthy after a minute: `docker compose logs --tail 40 argus`. The usual causes
+are a taken port and an `INGEST_TOKEN` shorter than 16 characters (the server
+refuses to start without one).
 
-Everything deploy-specific comes from **`.env`** — broker, topics, MQTT
-credentials, ingest URL/token, Cloudflare account/D1 ids, custom domain, and the
-optional `HELD_ACCOUNTS` account filter. Nothing is hardcoded.
+### A5. Tell the user
 
-## Structure
+- the dashboard address, `http://<ARGUS_BIND>:<ARGUS_PORT>`;
+- that the **Setup** tab unlocks with the admin key in `~/argus/.env` (tell them
+  where it is; do not print it);
+- that nothing shows until a machine is connected: do section B now for this one.
 
-```
-worker/          CF Worker (Hono) — API, WebSocket hub, serves the UI
-  src/index.ts   routes: /api/ingest /api/live /api/ws /api/account-usage …
-  schema.sql     D1 table schema
-  wrangler.toml.example   deploy template (rendered by scripts/setup.ts)
-web/             React + Tailwind + Vite dashboard
-  src/hooks.ts   data hooks + shared live WebSocket
-scripts/
-  setup.ts       one-click installer
-claude-telemetry.conf.example   Telegraf config (env-templated)
-.env.example
-```
+## B. Connect a machine
 
-## Manual deploy
+Run this on each machine whose Claude Code should report. The host itself may use
+the admin key; every other machine gets its own key.
+
+### B1. Get a key for this machine
+
+On the Argus host:
 
 ```bash
-cd worker && bun run deploy   # builds web/ first, then wrangler deploy
+cd ~/argus && contrib/argus-key.sh new <machine-name>
 ```
 
-## Origin
+It prints the key once (it starts with `ak_`). Argus stores only its SHA-256, so a
+lost key cannot be shown again: make a new one and revoke the old
+(`contrib/argus-key.sh list`, `contrib/argus-key.sh revoke <id>`). The Setup tab
+does the same with buttons.
 
-Spun out of `laris-co/homelab/scripts/telegraf/`. Born 2026-07-03.
-Named after Argus Panoptes — the hundred-eyed giant of Greek myth.
+If you are not on the host, ASK the user for the Argus address and a machine key.
+
+### B2. Check the address from this machine
+
+```bash
+ARGUS_URL=<address>            # e.g. http://127.0.0.1:8787 or https://argus.example.ts.net
+curl -fsS -o /dev/null -w "%{http_code}\n" "$ARGUS_URL/api/stats"     # must print 200
+command -v jq curl
+```
+
+### B3. Config, publisher, settings
+
+```bash
+mkdir -p ~/.config/argus
+printf 'ARGUS_URL=%s\nINGEST_TOKEN=%s\n' "$ARGUS_URL" '<machine key>' > ~/.config/argus/argus.env
+chmod 600 ~/.config/argus/argus.env
+curl -fsSL "$ARGUS_URL/contrib/statusline-publish.sh" -o ~/.claude/statusline-publish.sh
+chmod +x ~/.claude/statusline-publish.sh && bash -n ~/.claude/statusline-publish.sh
+```
+
+Keep the user's current statusline, if there is one:
+
+```bash
+jq '.statusLine // "none"' ~/.claude/settings.json
+```
+
+A command other than `statusline-publish.sh`: append
+`ARGUS_NEXT_STATUSLINE=<that command>` to `~/.config/argus/argus.env`. The publisher
+sends to Argus, then runs that command, so the status line looks the same as before.
+
+Then set one key, with a backup:
+
+```bash
+[ -f ~/.claude/settings.json ] && cp ~/.claude/settings.json ~/.claude/settings.json.bak-argus
+tmp=$(mktemp)
+jq '.statusLine = {"type":"command","command":"~/.claude/statusline-publish.sh"}' \
+  ~/.claude/settings.json 2>/dev/null > "$tmp" \
+  || echo '{"statusLine":{"type":"command","command":"~/.claude/statusline-publish.sh"}}' > "$tmp"
+mv "$tmp" ~/.claude/settings.json
+```
+
+### B4. Prove it
+
+```bash
+echo '{"session_id":"argus-connect-test","model":{"id":"connect-test","display_name":"connect test"},"context_window":{"used_percentage":1}}' \
+  | ~/.claude/statusline-publish.sh
+sleep 2
+curl -fsS "$ARGUS_URL/api/live" | jq '[.[] | select(.session_id=="argus-connect-test")] | length'   # 1 or more
+```
+
+`0` means the row did not arrive:
+
+| Check | Cause | Fix |
+|---|---|---|
+| `curl -s -o /dev/null -w "%{http_code}" -X POST "$ARGUS_URL/api/ingest" -H "Authorization: Bearer <key>" -d '{}'` prints 401 | wrong or revoked key | new key (B1) |
+| `/api/stats` is not 200 | network / VPN | reconnect |
+| the publisher printed nothing | `jq` missing | install it |
+
+### B5. Account labels
+
+Usage windows are grouped by account name. A session's account is
+`CLAUDE_TOKEN_NAME` (or `ARGUS_ACCOUNT`) in the shell that starts Claude Code, else
+`default`. Someone with several Claude accounts sets it per shell or per repo
+`.envrc`. Offer this; do not invent names.
+
+Undo: `mv ~/.claude/settings.json.bak-argus ~/.claude/settings.json` and
+`rm -r ~/.config/argus ~/.claude/statusline-publish.sh`.
+
+## C. Give agents access (MCP)
+
+Argus serves MCP at `/mcp` (Streamable HTTP, stateless).
+
+```bash
+claude mcp add --transport http argus <address>/mcp --header "Authorization: Bearer <key>"
+```
+
+| Tool | Key | What |
+|---|---|---|
+| `argus_usage` | any | 5h / 7d % per account, reset time, pace against even spend |
+| `argus_live` | any | recent sessions |
+| `argus_cost` | any | cost per day, range total, all-time total |
+| `argus_models` | any | messages and tokens per model and account |
+| `skills_index`, `skills_read` | any | the skills this server ships, as text |
+| `argus_setup` | admin | address to send to, Tailscale state, counts, keys |
+| `argus_new_machine_key` | admin | makes a key and returns the commands for that machine |
+| `argus_revoke_key` | admin | revoke a key |
+
+The same skills are plain files at `<address>/skills/<name>/SKILL.md`.
+
+## D. HTTPS on a tailnet (optional)
+
+Only if the user wants an `https://` address on their Tailscale network.
+
+```bash
+cd ~/argus
+docker compose --profile tailscale up -d --build
+```
+
+Leave `TS_AUTHKEY` empty to log in by hand: open the Setup tab, press
+**Log in to Tailscale**, approve the machine. Or put an auth key in `.env` as
+`TS_AUTHKEY=tskey-auth-…` before starting. `TS_HOSTNAME` (default `argus`) is the
+machine name; the address becomes `https://<TS_HOSTNAME>.<tailnet>.ts.net`.
+
+Check:
+
+```bash
+. ./.env
+curl -fsS "http://${ARGUS_BIND}:${ARGUS_PORT}/api/setup" -H "Authorization: Bearer $INGEST_TOKEN" \
+  | jq '.tailscale | {state, url}'
+```
+
+`state` must be `Running` and `url` set. Machines then use that URL in section B.
+
+## E. Cost numbers (optional)
+
+Argus does not compute dollars. `ccusage` does, from the local logs; push its numbers
+from any machine that has run Claude Code:
+
+```bash
+curl -fsSL "$ARGUS_URL/contrib/ccusage-inject.sh" -o ~/.config/argus/ccusage-inject.sh
+chmod +x ~/.config/argus/ccusage-inject.sh
+DAYS=35 ~/.config/argus/ccusage-inject.sh
+```
+
+It reads `~/.config/argus/argus.env`, posts the daily totals, reads every day back
+and exits non-zero on any difference. Report its last line as it is
+(`verified: N days match ccusage, total $X`). For a continuous feed offer a cron
+line (`*/10 * * * * ~/.config/argus/ccusage-inject.sh`); do not install it unasked.
+Needs `npx` (or set `CCUSAGE="bunx ccusage@latest"`).
+
+## F. Tokens per model, Codex (optional)
+
+```bash
+cd ~/argus && docker compose --profile scheduler up -d --build
+```
+
+Adds Dagu, which runs `dags/model-usage.yaml` every minute: it reads
+`~/.claude/projects` and `~/.codex/sessions` (mounted read-only) and posts tokens per
+model. Codex rate limits become a `codex` account row. Dagu's page is at
+`http://127.0.0.1:<DAGU_PORT>` (default 8080). It uses about 200 MB of RAM, which is
+why it is off by default.
+
+## G. Continue from another Argus (optional)
+
+```bash
+cd ~/argus
+docker compose cp /path/to/old-argus.sqlite argus:/data/import.sqlite
+docker compose exec -T argus bun /app/scripts/import-sqlite.ts /data/import.sqlite
+docker compose exec -T argus rm -f /data/import.sqlite
+```
+
+A merge, safe to run twice. It prints rows before and after per table. Keys are
+never imported.
+
+## H. Status and update
+
+```bash
+cd ~/argus && docker compose ps
+. ./.env
+curl -fsS "http://${ARGUS_BIND}:${ARGUS_PORT}/api/setup" -H "Authorization: Bearer $INGEST_TOKEN" \
+  | jq '{stats, keys: [.keys[] | {name, last_used_at, revoked: (.revoked_at != null)}]}'
+```
+
+A machine whose key shows no recent `last_used_at` is not sending: redo B4 there.
+
+Update: `cd ~/argus && git pull && docker compose up -d --build && docker compose ps`.
+Data lives in the `argus-data` volume and survives it. Back up with
+`docker compose cp argus:/data/argus.sqlite ./argus-backup.sqlite`.
+
+## Settings (`.env`)
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `INGEST_TOKEN` | required | admin key, at least 16 characters |
+| `ARGUS_BIND` / `ARGUS_PORT` | `127.0.0.1` / `8787` | dashboard and ingest address |
+| `MACHINE` | `local` | label on this host's rows |
+| `TZ` | `UTC` | zone used to cut days |
+| `TS_AUTHKEY` / `TS_HOSTNAME` | empty / `argus` | HTTPS sidecar (`--profile tailscale`) |
+| `DAGU_BIND` / `DAGU_PORT` | `127.0.0.1` / `8080` | scheduler page (`--profile scheduler`) |
+| `CLAUDE_HOME` / `CODEX_DIR` | `~/.claude` / `~/.codex` | log folders the scheduler reads |
+| `CODEX_ACCOUNT` | `codex` | account name for Codex |
+| `USAGE_PROBE_ONLY` | unset | `1` = usage windows only from rows a dedicated probe wrote |
+
+## When you finish
+
+Tell the user, in a few lines: the dashboard address, which machines are connected
+and proven (B4 printed 1), what optional parts are on, where the admin key lives,
+and the one command to update.
+`````

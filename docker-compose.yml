@@ -1,0 +1,123 @@
+# Argus — Claude Code / Codex telemetry dashboard, self-contained.
+#   cp .env.example .env   # set INGEST_TOKEN
+#   docker compose up -d   # one container; dashboard http://127.0.0.1:${ARGUS_PORT:-8787}
+# Optional profiles: tailscale (HTTPS on your tailnet), scheduler (Dagu, tokens
+# per model), mqtt (broker + telegraf).
+name: argus
+
+services:
+  argus:
+    build: .
+    image: argus:local
+    restart: unless-stopped
+    environment:
+      INGEST_TOKEN: ${INGEST_TOKEN:?set INGEST_TOKEN in .env}
+      TZ: ${TZ:-UTC}
+    networks:
+      default:
+        # the tailscale sidecar's own hostname is TS_HOSTNAME (default "argus"), which
+        # would shadow this service's name inside it; it proxies to this alias instead
+        aliases: [argus-app]
+    volumes:
+      - argus-data:/data
+      - ts-status:/ts-status:ro      # written by the tailscale profile, read by the Setup page
+    ports:
+      - "${ARGUS_BIND:-127.0.0.1}:${ARGUS_PORT:-8787}:8787"
+    healthcheck:
+      test: ["CMD", "bun", "-e", "fetch('http://127.0.0.1:8787/api/stats').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 5s
+
+  # --- optional: HTTPS on your tailnet (docker compose --profile tailscale up -d)
+  # Joins the tailnet as its own machine (TS_HOSTNAME) and serves Argus at
+  # https://<TS_HOSTNAME>.<your-tailnet>.ts.net with a real certificate. No host
+  # tailscale, sudo or open port needed. TS_AUTHKEY: admin console -> Settings ->
+  # Keys -> auth key (tag it, e.g. tag:argus). Userspace networking: no /dev/net/tun.
+  tailscale:
+    profiles: ["tailscale"]
+    build: ./docker/tailscale
+    image: argus-tailscale:local
+    restart: unless-stopped
+    hostname: ${TS_HOSTNAME:-argus}
+    depends_on:
+      argus: { condition: service_healthy }
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY:-}
+      TS_HOSTNAME: ${TS_HOSTNAME:-argus}
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "true"
+      TS_SERVE_CONFIG: /config/serve.json
+      TS_EXTRA_ARGS: ${TS_EXTRA_ARGS:-}
+      TS_SOCKET: /tmp/tailscaled.sock
+    volumes:
+      - ts-state:/var/lib/tailscale
+      - ts-status:/status
+
+  # --- optional: MQTT path (docker compose --profile mqtt up -d) ------------
+  # Only needed if you want a broker between the statuslines and Argus.
+  mosquitto:
+    profiles: ["mqtt"]
+    build: ./docker/mosquitto
+    image: argus-mosquitto:local
+    restart: unless-stopped
+    environment:
+      MQTT_USER: ${MQTT_USER:-argus}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:-}
+    volumes:
+      - mqtt-data:/mosquitto/data
+    ports:
+      - "${MQTT_BIND:-0.0.0.0}:${MQTT_PORT:-1883}:1883"
+
+  telegraf:
+    profiles: ["mqtt"]
+    build: ./docker/telegraf
+    image: argus-telegraf:local
+    restart: unless-stopped
+    depends_on:
+      argus: { condition: service_healthy }
+      mosquitto: { condition: service_started }
+    environment:
+      MQTT_USER: ${MQTT_USER}
+      MQTT_PASSWORD: ${MQTT_PASSWORD}
+      INGEST_TOKEN: ${INGEST_TOKEN}
+
+  # --- optional: tokens per model (docker compose --profile scheduler up -d) --
+  # Dagu runs dags/model-usage.yaml every minute over the mounted Claude Code and
+  # Codex logs, and shows every run, its log and its exit code in a web UI.
+  scheduler:
+    profiles: ["scheduler"]
+    build: { context: ., target: scheduler }
+    image: argus-scheduler:local
+    restart: unless-stopped
+    depends_on:
+      argus: { condition: service_healthy }
+    environment:
+      ARGUS_URL: http://argus:8787
+      INGEST_TOKEN: ${INGEST_TOKEN:?set INGEST_TOKEN in .env}
+      MACHINE: ${MACHINE:-local}
+      TZ: ${TZ:-UTC}
+      PROJECTS: /claude/projects
+      CODEX_SESSIONS: /codex/sessions
+      CODEX_ACCOUNT: ${CODEX_ACCOUNT:-codex}
+      STATE: /data/model-usage-state.json
+      DAGU_HOST: 0.0.0.0
+      DAGU_PORT: "8080"
+      DAGU_DAGS_DIR: /app/dags
+      DAGU_HOME: /data/dagu
+      DAGU_TZ: ${TZ:-UTC}
+      DAGU_AUTH_MODE: none            # UI is bound to DAGU_BIND (localhost by default)
+      DAGU_COORDINATOR_ENABLED: "false"
+    volumes:
+      - ${CLAUDE_HOME:-${HOME}/.claude}:/claude:ro
+      - ${CODEX_DIR:-${HOME}/.codex}:/codex:ro
+      - argus-data:/data
+    ports:
+      - "${DAGU_BIND:-127.0.0.1}:${DAGU_PORT:-8080}:8080"
+
+volumes:
+  ts-state:
+  ts-status:
+  argus-data:
+  mqtt-data:

@@ -24,8 +24,11 @@ function ensureLiveWS() {
   ws.onmessage = (e) => {
     if (e.data === "pong") return;
     try {
-      const rows = JSON.parse(e.data);
-      if (Array.isArray(rows)) liveHandlers.forEach((h) => h(rows));
+      const msg = JSON.parse(e.data);
+      // accept the typed envelope {type:'ingest', rows:[...]} and the legacy bare
+      // array; future event types are ignored rather than breaking the handler
+      const rows = Array.isArray(msg) ? msg : msg?.type === "ingest" && Array.isArray(msg.rows) ? msg.rows : null;
+      if (rows) liveHandlers.forEach((h) => h(rows));
     } catch {}
   };
   ws.onclose = () => {
@@ -157,6 +160,116 @@ export function useAccountUsage(intervalMs = 3000) {
   return rows;
 }
 
+export interface DriftRow { machine: string; session: string; assigned: string; running: string; org: string; pid: number; age_s: number }
+export function useDrift(intervalMs = 15000) {
+  const [drifted, setDrifted] = useState<DriftRow[]>([]);
+  useEffect(() => {
+    const load = async () => {
+      try {
+        const r = await fetch(`${API}/drift`);
+        const d = await r.json();
+        setDrifted(Array.isArray(d?.drifted) ? d.drifted : []);
+      } catch {}
+    };
+    load();
+    const t = setInterval(load, intervalMs);
+    return () => clearInterval(t);
+  }, [intervalMs]);
+  return drifted;
+}
+
+export function useTranscriptPool(intervalMs = 30000) {
+  const [rows, setRows] = useState<any[]>([]);
+  useEffect(() => {
+    const load = async () => {
+      try { const r = await fetch(`${API}/transcript-pool`); const d = await r.json(); if (Array.isArray(d)) setRows(d); } catch {}
+    };
+    load();
+    const t = setInterval(load, intervalMs);
+    return () => clearInterval(t);
+  }, [intervalMs]);
+  return rows;
+}
+
+export function useUsageSparkline(intervalMs = 60000) {
+  const [data, setData] = useState<Record<string, { t: number; r5: number; r7: number }[]>>({});
+  useEffect(() => {
+    const load = async () => {
+      try { const r = await fetch(`${API}/usage-sparkline`); const d = await r.json(); if (d && typeof d === "object") setData(d); } catch {}
+    };
+    load();
+    const t = setInterval(load, intervalMs);
+    return () => clearInterval(t);
+  }, [intervalMs]);
+  return data;
+}
+
+export function useOracleWork(intervalMs = 8000) {
+  const [map, setMap] = useState<Record<string, { model?: string; project?: string; machine?: string; _ts?: number }>>({});
+  useEffect(() => {
+    const load = async () => {
+      try {
+        const r = await fetch(`${API}/live`);
+        const d = await r.json();
+        if (Array.isArray(d)) {
+          const m: Record<string, any> = {};
+          for (const s of d) {
+            const o = s.oracle;
+            if (!o) continue;
+            if (!m[o] || (s.published_at || 0) > (m[o]._ts || 0)) {
+              m[o] = {
+                model: s.model,
+                project: s.repo_owner && s.repo_name ? `${s.repo_owner}/${s.repo_name}` : s.short_dir,
+                machine: s.machine,
+                _ts: s.published_at,
+              };
+            }
+          }
+          setMap(m);
+        }
+      } catch {}
+    };
+    load();
+    const t = setInterval(load, intervalMs);
+    return () => clearInterval(t);
+  }, [intervalMs]);
+  return map;
+}
+
+export function useActivity(intervalMs = 5000) {
+  const [act, setAct] = useState<any>(null);
+  useEffect(() => {
+    const load = async () => {
+      try { const r = await fetch(`${API}/activity`); const d = await r.json(); if (d && !d.error) setAct(d); } catch {}
+    };
+    load();
+    const t = setInterval(load, intervalMs);
+    return () => clearInterval(t);
+  }, [intervalMs]);
+  return act;
+}
+
+export function useDisplayMap(intervalMs = 15000) {
+  const [map, setMap] = useState<Record<string, number>>({});
+  useEffect(() => {
+    const load = async () => {
+      try {
+        const r = await fetch(`${API}/display-map`);
+        const d = await r.json();
+        if (Array.isArray(d)) {
+          const m: Record<string, number> = {};
+          for (const row of d) m[`${row.machine}|${row.oracle}`] = row.display;
+          setMap(m);
+        }
+      } catch {}
+    };
+    load();
+    const t = setInterval(load, intervalMs);
+    return () => clearInterval(t);
+  }, [intervalMs]);
+  return map;
+}
+
 export function useActiveRuns(intervalMs = 10000) {
   const [runs, setRuns] = useState<Record<string, { streak_ms: number; last_seen: number; samples: number }>>({});
   useEffect(() => {
@@ -248,4 +361,43 @@ export function useFilters() {
     fetch(`${API}/filters`).then((r) => r.json()).then(setFilters).catch(() => {});
   }, []);
   return filters;
+}
+
+// ccusage numbers pushed by contrib/ccusage-inject.sh — same as `npx ccusage` on that machine.
+export interface Ccusage {
+  since: string; days: number; total_usd: number;
+  all_time?: { usd: number; first_day: string | null; days: number };
+  machines: Record<string, { cost_usd: number; total_tokens: number; today_usd: number }>;
+  blocks: { machine: string; start_at: number; end_at: number; cost_usd: number; total_tokens: number;
+            cost_per_hr: number; tokens_per_min: number; proj_cost_usd: number; updated_at: number }[];
+}
+export function useCcusage(days = 30, intervalMs = 30000) {
+  const [d, setD] = useState<Ccusage | null>(null);
+  useEffect(() => {
+    const load = async () => {
+      try { const r = await fetch(`${API}/ccusage?days=${days}`); if (r.ok) setD(await r.json()); } catch {}
+    };
+    load();
+    const id = setInterval(load, intervalMs);
+    return () => clearInterval(id);
+  }, [days, intervalMs]);
+  return d;
+}
+
+// Per-model token usage from Claude Code's own transcripts (scripts/model-usage-publish.ts).
+export type ModelUsageRow = {
+  day: string; model: string; account: string; oracle: string;
+  msgs: number; input: number; output: number; cache_create: number; cache_read: number; updated_at: number;
+};
+export function useModelUsage(days = 7, intervalMs = 30000) {
+  const [d, setD] = useState<{ since: string; days: number; rows: ModelUsageRow[] } | null>(null);
+  useEffect(() => {
+    const load = async () => {
+      try { const r = await fetch(`${API}/model-usage?days=${days}`); if (r.ok) setD(await r.json()); } catch {}
+    };
+    load();
+    const id = setInterval(load, intervalMs);
+    return () => clearInterval(id);
+  }, [days, intervalMs]);
+  return d;
 }
