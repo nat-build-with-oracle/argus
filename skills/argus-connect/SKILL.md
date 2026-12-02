@@ -72,7 +72,7 @@ Back up, then set one key. Do not touch any other key in the file.
 tmp=$(mktemp)
 jq '.statusLine = {"type":"command","command":"~/.claude/statusline-publish.sh"}' \
   ~/.claude/settings.json 2>/dev/null > "$tmp" || echo '{"statusLine":{"type":"command","command":"~/.claude/statusline-publish.sh"}}' > "$tmp"
-mv "$tmp" ~/.claude/settings.json
+cat "$tmp" > ~/.claude/settings.json && rm -f "$tmp"   # cat keeps the file's own mode (mv would leave 600)
 jq '.statusLine' ~/.claude/settings.json
 ```
 
