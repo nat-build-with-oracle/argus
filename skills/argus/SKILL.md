@@ -67,10 +67,11 @@ Set them with `sed` (one line per value; change only what applies):
 
 ```bash
 cd ~/argus
-lsof -nP -iTCP:8787 -sTCP:LISTEN && echo "8787 is taken: pick another port below"
+PORT=8787                                            # change if the check below says it is taken
+lsof -nP -iTCP:$PORT -sTCP:LISTEN && echo "$PORT is taken: set PORT to a free one and rerun"
 sed -i.bak "s/^MACHINE=.*/MACHINE=$(hostname -s | tr '[:upper:]' '[:lower:]')/" .env
 sed -i.bak "s#^TZ=.*#TZ=Asia/Bangkok#" .env          # the user's zone: days are cut in it
-sed -i.bak "s/^ARGUS_PORT=.*/ARGUS_PORT=8787/" .env   # a free port
+sed -i.bak "s/^ARGUS_PORT=.*/ARGUS_PORT=$PORT/" .env
 sed -i.bak "s/^ARGUS_BIND=.*/ARGUS_BIND=127.0.0.1/" .env
 rm -f .env.bak && grep -E '^(MACHINE|TZ|ARGUS_PORT|ARGUS_BIND)=' .env
 ```
@@ -114,7 +115,9 @@ printf 'ARGUS_URL=http://%s:%s\nINGEST_TOKEN=%s\n' "$ARGUS_BIND" "$ARGUS_PORT" "
 chmod 600 ~/.config/argus/argus.env && unset K
 ```
 
-Then skip the `printf` in B3 (the config is already written). For another machine,
+On the host, that is all of B1 and the config part of B3: skip B2's `ARGUS_URL=`
+line (use the one in argus.env: `. ~/.config/argus/argus.env`) and skip the `printf`
+in B3. For another machine,
 `contrib/argus-key.sh new <machine-name>` prints the key once (it starts with `ak_`):
 hand it to that machine only. Argus stores only its SHA-256, so a
 lost key cannot be shown again: make a new one and revoke the old
